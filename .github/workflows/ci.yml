@@ -47,23 +47,39 @@ jobs:
       - name: Install language grammars
         shell: bash
         run: |
+          set -euo pipefail
+          trap 'rm -f /tmp/grammars.tar.gz' EXIT
           # Try each recent release tag until we find one with grammars.
           # On tag pushes, the NEW release won't have grammars yet (still building).
           # The previous release always has them. No race condition.
           PLATFORM=$([ "$RUNNER_OS" = "macOS" ] && echo "darwin-arm64" || echo "linux-x86_64")
           mkdir -p ~/.sentrux/plugins
           DOWNLOADED=false
-          for TAG in $(git tag --sort=-v:refname | head -5); do
+          while IFS= read -r TAG; do
+            [ -n "$TAG" ] || continue
             URL="https://github.com/sentrux/sentrux/releases/download/${TAG}/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz 2>/dev/null; then
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
               echo "Grammar bundle downloaded from ${TAG}"
               tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
               DOWNLOADED=true
               break
             fi
-          done
+          done < <(git tag --sort=-v:refname | head -5)
           if [ "$DOWNLOADED" = false ]; then
-            echo "Grammar download failed from all recent tags"
+            URL="https://github.com/sentrux/sentrux/releases/latest/download/grammars-${PLATFORM}.tar.gz"
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
+              echo "Grammar bundle downloaded from latest release"
+              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+              DOWNLOADED=true
+            fi
+          fi
+          if [ "$DOWNLOADED" = false ]; then
+            echo "Grammar download failed" >&2
+            exit 1
+          fi
+          if ! find ~/.sentrux/plugins \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -print -quit | grep -q .; then
+            echo "No native grammar libraries extracted into ~/.sentrux/plugins" >&2
+            exit 1
           fi
           # Sync embedded plugin configs (TOML) without triggering grammar download
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 cargo run -- --version || true
@@ -106,29 +122,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'rm -f /tmp/grammars.tar.gz' EXIT
           PLATFORM="linux-x86_64"
           mkdir -p ~/.sentrux/plugins
           DOWNLOADED=false
-          for TAG in $(git tag --sort=-v:refname | head -5); do
+          while IFS= read -r TAG; do
+            [ -n "$TAG" ] || continue
             URL="https://github.com/sentrux/sentrux/releases/download/${TAG}/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz 2>/dev/null; then
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
               echo "Grammar bundle downloaded from ${TAG}"
               tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
               DOWNLOADED=true
               break
             fi
-          done
+          done < <(git tag --sort=-v:refname | head -5)
           if [ "$DOWNLOADED" = false ]; then
             URL="https://github.com/sentrux/sentrux/releases/latest/download/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz 2>/dev/null; then
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
               echo "Grammar bundle downloaded from latest release"
               tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
               DOWNLOADED=true
             fi
           fi
-          rm -f /tmp/grammars.tar.gz
           if [ "$DOWNLOADED" = false ]; then
-            echo "Grammar download failed"
+            echo "Grammar download failed" >&2
+            exit 1
+          fi
+          if ! find ~/.sentrux/plugins \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -print -quit | grep -q .; then
+            echo "No native grammar libraries extracted into ~/.sentrux/plugins" >&2
             exit 1
           fi
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux --version
