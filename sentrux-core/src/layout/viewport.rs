@@ -51,6 +51,7 @@ impl ViewportTransform {
     }
 
     /// World rect → screen rect (with canvas offset applied)
+    #[cfg(feature = "gui")]
     #[inline]
     pub fn world_to_screen_rect(
         &self,
@@ -69,6 +70,7 @@ impl ViewportTransform {
 
     /// Screen position → world position.
     /// Guards against scale ≤ 0 to prevent Infinity/NaN propagation.
+    #[cfg(feature = "gui")]
     #[inline]
     pub fn screen_to_world(&self, screen_x: f32, screen_y: f32, canvas_origin: egui::Pos2) -> (f64, f64) {
         if self.scale <= 0.0 {
@@ -83,6 +85,7 @@ impl ViewportTransform {
     /// BUG 12 fix: guards against NaN/Infinity factor (from malfunctioning input
     /// devices). NaN.clamp(min, max) returns NaN in Rust, which would freeze
     /// the viewport in an unrecoverable state with all offsets as NaN.
+    #[cfg(feature = "gui")]
     pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, canvas_origin: egui::Pos2, factor: f64, zoom_min: f64, zoom_max: f64) {
         if !factor.is_finite() || factor <= 0.0 {
             return; // reject NaN, Infinity, negative, and zero factors
