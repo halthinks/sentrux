@@ -175,7 +175,12 @@ enum PluginAction {
 // Main
 // ---------------------------------------------------------------------------
 
-pub fn run() -> eframe::Result<()> {
+#[cfg(feature = "gui")]
+type AppResult = eframe::Result<()>;
+#[cfg(not(feature = "gui"))]
+type AppResult = Result<(), String>;
+
+pub fn run() -> AppResult {
     // Initialize license + Pro plugin (reads ~/.sentrux/license.key, loads pro.dylib if valid)
     sentrux_core::license::init();
 
@@ -802,6 +807,7 @@ fn plugin_remove(name: &str) {
 /// Probe which wgpu backends have usable GPU adapters on this system.
 /// Returns only backends that actually have hardware support, avoiding
 /// blind attempts that panic on unsupported drivers.
+#[cfg(feature = "gui")]
 fn probe_available_backends() -> Vec<eframe::wgpu::Backends> {
     let candidates = [
         ("Primary+GL", eframe::wgpu::Backends::PRIMARY | eframe::wgpu::Backends::GL),
@@ -826,7 +832,8 @@ fn probe_available_backends() -> Vec<eframe::wgpu::Backends> {
     available
 }
 
-fn run_gui(path: Option<String>) -> eframe::Result<()> {
+#[cfg(feature = "gui")]
+fn run_gui(path: Option<String>) -> AppResult {
     let initial_path = path
         .map(|p| {
             std::path::Path::new(&p)
@@ -914,7 +921,8 @@ fn run_gui(path: Option<String>) -> eframe::Result<()> {
 
 /// Fallback GUI using glow (OpenGL) renderer — works on systems without
 /// hardware GPU (VMs, RDP, headless servers with software OpenGL).
-fn run_gui_glow(initial_path: Option<String>) -> eframe::Result<()> {
+#[cfg(feature = "gui")]
+fn run_gui_glow(initial_path: Option<String>) -> AppResult {
     sentrux_core::debug_log!("[gpu] falling back to glow (software OpenGL)");
     let version = env!("CARGO_PKG_VERSION");
     let title = {
@@ -938,6 +946,14 @@ fn run_gui_glow(initial_path: Option<String>) -> eframe::Result<()> {
         "Sentrux",
         options,
         Box::new(move |cc| Ok(Box::new(app::SentruxApp::new(cc, initial_path)))),
+    )
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_gui(_path: Option<String>) -> AppResult {
+    Err(
+        "GUI mode is not available in this headless build. Rebuild with `--features gui` (or default features) to launch the interactive visualizer. Available headless commands: check, gate, mcp, plugin, analytics, login, pro."
+            .to_string(),
     )
 }
 
@@ -1040,4 +1056,32 @@ fn ensure_grammars_installed() {
         eprintln!("  URL: {url}");
     }
     eprintln!();
+}
+
+#[cfg(all(test, not(feature = "gui")))]
+mod headless_tests {
+    use super::run_gui;
+
+    #[test]
+    fn run_gui_none_returns_actionable_error() {
+        let err = run_gui(None).expect_err("bare GUI launch must fail in headless build");
+        assert!(
+            err.contains("--features gui"),
+            "error should instruct user to rebuild with --features gui, got: {err}"
+        );
+        assert!(
+            err.contains("check") && err.contains("gate") && err.contains("mcp"),
+            "error should list available headless commands, got: {err}"
+        );
+    }
+
+    #[test]
+    fn run_gui_path_returns_actionable_error() {
+        let err = run_gui(Some(".".to_string()))
+            .expect_err("scan/path GUI launch must fail in headless build");
+        assert!(
+            err.contains("--features gui"),
+            "error should instruct user to rebuild with --features gui, got: {err}"
+        );
+    }
 }

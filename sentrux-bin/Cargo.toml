@@ -16,12 +16,14 @@ name = "sentrux"
 path = "src/main.rs"
 
 [dependencies]
-sentrux-core = { path = "../sentrux-core" }
+sentrux-core = { path = "../sentrux-core", default-features = false }
 clap = { version = "4", features = ["derive"] }
-eframe = { workspace = true }
-egui = { workspace = true }
+eframe = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
 dirs = "6"
 
 [features]
-default = []
+default = ["gui"]
+cli = ["sentrux-core/cli"]
+gui = ["dep:eframe", "dep:egui", "sentrux-core/gui"]
 pro = ["sentrux-core/pro"]

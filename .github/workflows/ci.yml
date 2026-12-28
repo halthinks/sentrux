@@ -73,3 +73,82 @@ jobs:
 
       - name: Build release
         run: cargo build --release
+
+  test-headless:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install headless Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-headless-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build headless CLI
+        run: cargo build --no-default-features --features cli --locked
+
+      - name: Install language grammars
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLATFORM="linux-x86_64"
+          mkdir -p ~/.sentrux/plugins
+          DOWNLOADED=false
+          for TAG in $(git tag --sort=-v:refname | head -5); do
+            URL="https://github.com/sentrux/sentrux/releases/download/${TAG}/grammars-${PLATFORM}.tar.gz"
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz 2>/dev/null; then
+              echo "Grammar bundle downloaded from ${TAG}"
+              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+              DOWNLOADED=true
+              break
+            fi
+          done
+          if [ "$DOWNLOADED" = false ]; then
+            URL="https://github.com/sentrux/sentrux/releases/latest/download/grammars-${PLATFORM}.tar.gz"
+            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz 2>/dev/null; then
+              echo "Grammar bundle downloaded from latest release"
+              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+              DOWNLOADED=true
+            fi
+          fi
+          rm -f /tmp/grammars.tar.gz
+          if [ "$DOWNLOADED" = false ]; then
+            echo "Grammar download failed"
+            exit 1
+          fi
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux --version
+
+      - name: Test headless CLI
+        run: cargo test --no-default-features --features cli --locked
+
+      - name: Verify headless CLI commands and GUI refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux --version
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux --help
+          if err=$(SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux 2>&1); then
+            echo "Expected bare headless sentrux to exit non-zero"
+            exit 1
+          fi
+          echo "$err" | grep -q -- "--features gui"
+          if err=$(SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux scan . 2>&1); then
+            echo "Expected headless sentrux scan . to exit non-zero"
+            exit 1
+          fi
+          echo "$err" | grep -q -- "--features gui"
