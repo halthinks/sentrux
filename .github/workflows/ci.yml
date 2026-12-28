@@ -48,39 +48,79 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trap 'rm -f /tmp/grammars.tar.gz' EXIT
-          # Try each recent release tag until we find one with grammars.
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          TARBALL="$TMP_DIR/grammars.tar.gz"
+          STAGE="$TMP_DIR/stage"
+          # Try each recent release tag until we find one with valid grammars.
           # On tag pushes, the NEW release won't have grammars yet (still building).
           # The previous release always has them. No race condition.
-          PLATFORM=$([ "$RUNNER_OS" = "macOS" ] && echo "darwin-arm64" || echo "linux-x86_64")
-          mkdir -p ~/.sentrux/plugins
+          if [ "${RUNNER_OS:-}" = "macOS" ]; then
+            PLATFORM="darwin-arm64"
+            LIB_GLOB="*.dylib"
+          else
+            PLATFORM="linux-x86_64"
+            LIB_GLOB="*.so"
+          fi
+          FAILURE_MSG="Grammar download failed"
+          download_and_stage() {
+            local url="$1"
+            local label="$2"
+            local found
+            if ! rm -f "$TARBALL" || ! rm -rf "$STAGE"; then
+              echo "Error: failed to clear grammar staging directory" >&2
+              exit 1
+            fi
+            if ! curl -fsSL --retry 2 --max-time 60 "$url" -o "$TARBALL"; then
+              return 1
+            fi
+            if ! tar -tzf "$TARBALL" >/dev/null; then
+              echo "Warning: grammar bundle from ${label} is not a valid gzip tarball; trying fallback" >&2
+              rm -f "$TARBALL"
+              return 1
+            fi
+            if ! mkdir -p "$STAGE" || ! tar -xzf "$TARBALL" -C "$STAGE"; then
+              echo "Warning: failed to extract grammar bundle from ${label}; trying fallback" >&2
+              rm -f "$TARBALL"
+              rm -rf "$STAGE"
+              return 1
+            fi
+            if ! found="$(find "$STAGE" -type f -size +0c -name "$LIB_GLOB" -print -quit)"; then
+              echo "Error: failed to scan staged grammar bundle from ${label}" >&2
+              exit 1
+            fi
+            if [ -z "$found" ]; then
+              echo "Warning: no non-empty regular ${LIB_GLOB} library extracted from ${label}" >&2
+              FAILURE_MSG="No non-empty regular ${LIB_GLOB} library extracted from grammar bundle"
+              rm -f "$TARBALL"
+              rm -rf "$STAGE"
+              return 1
+            fi
+            echo "Grammar bundle downloaded from ${label}"
+            return 0
+          }
           DOWNLOADED=false
-          while IFS= read -r TAG; do
+          while IFS= read -r TAG || [ -n "$TAG" ]; do
             [ -n "$TAG" ] || continue
-            URL="https://github.com/sentrux/sentrux/releases/download/${TAG}/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
-              echo "Grammar bundle downloaded from ${TAG}"
-              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+            TAG_ENC="${TAG//#/%23}"
+            URL="https://github.com/sentrux/sentrux/releases/download/${TAG_ENC}/grammars-${PLATFORM}.tar.gz"
+            if download_and_stage "$URL" "$TAG"; then
               DOWNLOADED=true
               break
             fi
           done < <(git tag --sort=-v:refname | head -5)
           if [ "$DOWNLOADED" = false ]; then
             URL="https://github.com/sentrux/sentrux/releases/latest/download/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
-              echo "Grammar bundle downloaded from latest release"
-              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+            if download_and_stage "$URL" "latest release"; then
               DOWNLOADED=true
             fi
           fi
           if [ "$DOWNLOADED" = false ]; then
-            echo "Grammar download failed" >&2
+            echo "$FAILURE_MSG" >&2
             exit 1
           fi
-          if ! find ~/.sentrux/plugins \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -print -quit | grep -q .; then
-            echo "No native grammar libraries extracted into ~/.sentrux/plugins" >&2
-            exit 1
-          fi
+          mkdir -p ~/.sentrux/plugins
+          cp -Rp "$STAGE"/. ~/.sentrux/plugins/
           # Sync embedded plugin configs (TOML) without triggering grammar download
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 cargo run -- --version || true
 
@@ -122,36 +162,71 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          trap 'rm -f /tmp/grammars.tar.gz' EXIT
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          TARBALL="$TMP_DIR/grammars.tar.gz"
+          STAGE="$TMP_DIR/stage"
           PLATFORM="linux-x86_64"
-          mkdir -p ~/.sentrux/plugins
+          LIB_GLOB="*.so"
+          FAILURE_MSG="Grammar download failed"
+          download_and_stage() {
+            local url="$1"
+            local label="$2"
+            local found
+            if ! rm -f "$TARBALL" || ! rm -rf "$STAGE"; then
+              echo "Error: failed to clear grammar staging directory" >&2
+              exit 1
+            fi
+            if ! curl -fsSL --retry 2 --max-time 60 "$url" -o "$TARBALL"; then
+              return 1
+            fi
+            if ! tar -tzf "$TARBALL" >/dev/null; then
+              echo "Warning: grammar bundle from ${label} is not a valid gzip tarball; trying fallback" >&2
+              rm -f "$TARBALL"
+              return 1
+            fi
+            if ! mkdir -p "$STAGE" || ! tar -xzf "$TARBALL" -C "$STAGE"; then
+              echo "Warning: failed to extract grammar bundle from ${label}; trying fallback" >&2
+              rm -f "$TARBALL"
+              rm -rf "$STAGE"
+              return 1
+            fi
+            if ! found="$(find "$STAGE" -type f -size +0c -name "$LIB_GLOB" -print -quit)"; then
+              echo "Error: failed to scan staged grammar bundle from ${label}" >&2
+              exit 1
+            fi
+            if [ -z "$found" ]; then
+              echo "Warning: no non-empty regular ${LIB_GLOB} library extracted from ${label}" >&2
+              FAILURE_MSG="No non-empty regular ${LIB_GLOB} library extracted from grammar bundle"
+              rm -f "$TARBALL"
+              rm -rf "$STAGE"
+              return 1
+            fi
+            echo "Grammar bundle downloaded from ${label}"
+            return 0
+          }
           DOWNLOADED=false
-          while IFS= read -r TAG; do
+          while IFS= read -r TAG || [ -n "$TAG" ]; do
             [ -n "$TAG" ] || continue
-            URL="https://github.com/sentrux/sentrux/releases/download/${TAG}/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
-              echo "Grammar bundle downloaded from ${TAG}"
-              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+            TAG_ENC="${TAG//#/%23}"
+            URL="https://github.com/sentrux/sentrux/releases/download/${TAG_ENC}/grammars-${PLATFORM}.tar.gz"
+            if download_and_stage "$URL" "$TAG"; then
               DOWNLOADED=true
               break
             fi
           done < <(git tag --sort=-v:refname | head -5)
           if [ "$DOWNLOADED" = false ]; then
             URL="https://github.com/sentrux/sentrux/releases/latest/download/grammars-${PLATFORM}.tar.gz"
-            if curl -fsSL "$URL" -o /tmp/grammars.tar.gz; then
-              echo "Grammar bundle downloaded from latest release"
-              tar xzf /tmp/grammars.tar.gz -C ~/.sentrux/plugins/
+            if download_and_stage "$URL" "latest release"; then
               DOWNLOADED=true
             fi
           fi
           if [ "$DOWNLOADED" = false ]; then
-            echo "Grammar download failed" >&2
+            echo "$FAILURE_MSG" >&2
             exit 1
           fi
-          if ! find ~/.sentrux/plugins \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -print -quit | grep -q .; then
-            echo "No native grammar libraries extracted into ~/.sentrux/plugins" >&2
-            exit 1
-          fi
+          mkdir -p ~/.sentrux/plugins
+          cp -Rp "$STAGE"/. ~/.sentrux/plugins/
           SENTRUX_SKIP_GRAMMAR_DOWNLOAD=1 ./target/debug/sentrux --version
 
       - name: Test headless CLI
